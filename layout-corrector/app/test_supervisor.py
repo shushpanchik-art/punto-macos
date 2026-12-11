@@ -292,7 +292,7 @@ class Odd(FakeProc):
     def wait(self):
         if self.wr: raise OSError("injected wait")
         return self.code
-    def wait_timeout(self, ms): pass
+    def wait_timeout(self, ms): return True  # this fault injector confirms exit after termination
 kids = []; ev6 = []
 def spw(a): k = Odd(1, True); kids.append(k); return k
 sup = P.ProcessSupervisor(spw, lambda: 0, lambda ms: None, on_event=ev6.append)

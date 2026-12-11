@@ -39,13 +39,15 @@ class Child:
         return self.reaped
 
 
-def rig(first):
+def rig(first, on_spawn=None, on_event=None, sleep_ms=lambda _ms: None):
     children = []
     def spawn(_argv):
         child = first if not children else Child(ordinary=True)
         children.append(child)
+        if on_spawn is not None:
+            on_spawn()
         return child
-    return children, ProcessSupervisor(spawn, lambda: 0, lambda _ms: None, term_timeout_ms=5)
+    return children, ProcessSupervisor(spawn, lambda: 0, sleep_ms, term_timeout_ms=5, on_event=on_event)
 
 
 def cases():
@@ -73,6 +75,21 @@ def cases():
 
     old.on_reap = confirm_exit_then_stop
     stop_rc = sup.run()
+    prior = Child()
+    events, pauses, proof_at_spawn = [], [], []
+    recovered_children, recovered = rig(
+        prior, lambda: proof_at_spawn.append(prior.reaped), events.append, pauses.append
+    )
+    recovered.run()
+    before_recovery = len(recovered_children)
+    prior.reaped = True
+    recovery_rc = recovered.run()
+
+    old = Child()
+    children_with_reentry, reentrant = rig(old)
+    nested_status = []
+    old.on_reap = lambda: nested_status.append(reentrant.run())
+    reentrant.run()
     return {
         "first_count": first_count,
         "repeat_count": repeat_count,
@@ -82,6 +99,14 @@ def cases():
         "first_rc": first_rc,
         "repeat_rc": repeat_rc,
         "stop_rc": stop_rc,
+        "resumed_after_proof": (
+            before_recovery == 1 and proof_at_spawn == [False, True]
+            and recovery_rc == 0 and events.count("engine_crashed") == 1
+            and pauses.count(1000) == 1
+        ),
+        "one_owner": (
+            nested_status == [70] and len(children_with_reentry) == 1
+        ),
     }
 
 
@@ -112,6 +137,8 @@ def main():
             observed["before_retry"] == observed["stop_count"] == 1
             and observed["stop_seen"] and observed["stop_rc"] == 0
         ),
+        "confirmed reap permits one normal delayed restart": observed["resumed_after_proof"],
+        "a second call cannot take over an active run": observed["one_owner"],
     }
     for label, valid in checks.items():
         print("{}: {}".format("PASS" if valid else "FAIL", label))
