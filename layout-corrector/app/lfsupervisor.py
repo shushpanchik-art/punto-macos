@@ -37,7 +37,11 @@ def parse_args(argv):
 
 
 class ProcessSupervisor:
-    """spawn(args: list[str]) -> handle with wait() -> int, terminate(), kill(); `wait` returns the exit status (negative for a signal on POSIX)."""
+    """spawn(args: list[str]) -> handle with wait(), terminate(), kill(), wait_timeout(ms).
+
+    wait() returns the exit status (negative for a signal on POSIX);
+    wait_timeout(ms) returns True only when exit is confirmed.
+    """
 
     def __init__(self, spawn, clock_ms, sleep_ms, max_crashes=5, loop_window_ms=600_000, min_delay_ms=1000, term_timeout_ms=10_000, on_event=None):
         self.spawn, self.clock, self.sleep = spawn, clock_ms, sleep_ms
@@ -49,6 +53,7 @@ class ProcessSupervisor:
         self.crash_times = []
         self.starts = 0
         self._stop = False
+        self._running = False
         self._proc = None
         self._lock = threading.RLock()                         # re-entrant: stop() may be called from a signal handler that interrupts this very thread inside `with self._lock`
 
@@ -90,19 +95,41 @@ class ProcessSupervisor:
                 pass
 
     def run(self) -> int:
+        # Only one run may own a child or its pending reap at a time.
+        with self._lock:
+            if self._running:
+                return EXIT_GAVE_UP
+            self._running = True
         try:
             return self._run()
         finally:
-            with self._lock:
-                wd = self._wd                              # no thread outlives run()
-            if wd is not None:
-                wd.join(self.term_timeout / 1000.0 + 5)
+            try:
+                with self._lock:
+                    wd = self._wd                          # no thread outlives run()
+                if wd is not None:
+                    wd.join(self.term_timeout / 1000.0 + 5)
+            finally:
+                with self._lock:
+                    self._running = False
 
     def _run(self) -> int:
         while True:
             with self._lock:
                 if self._stop:
                     return 0
+                pending = self._proc
+            if pending is not None:
+                # A prior run gave up without proof of exit. Keep this exact
+                # handle until reaped; another run must not replace it.
+                ended = self._end(pending)
+                with self._lock:
+                    if ended:
+                        self._proc = None
+                    if self._stop:
+                        return 0                            # stop during recheck wins
+                if not ended or self._crashed():
+                    return EXIT_GAVE_UP
+                continue                                  # check stop again after the crash delay
             args = ["--engine"] + (["--manual-only"] if self.window.manual_only else [])
             try:
                 proc = self.spawn(args)
@@ -123,10 +150,12 @@ class ProcessSupervisor:
             try:
                 code = proc.wait()
             except Exception:
-                # the exit status cannot be read: the child may still be running. End it (terminate, bounded wait, kill) and count a crash: the
-                # loop guard bounds the restarts. MY READING (open): the alternative is to re-raise; that would leave the child unmanaged.
                 self._emit("wait_failed")
-                self._end(proc)
+                if not self._end(proc):
+                    # Do not clear the child or consume the crash as a
+                    # confirmed exit. The caller can retry the bounded reap.
+                    with self._lock:
+                        return 0 if self._stop else EXIT_GAVE_UP
                 code = 1
             with self._lock:
                 self._proc = None
@@ -137,14 +166,18 @@ class ProcessSupervisor:
             if code == 0:
                 self._emit("clean_exit")
                 return 0
-            self._emit("engine_crashed")
-            now = self.clock()                      # one reading per crash: both windows see the same instant
-            verdict = self.window.record(now)
-            if verdict == "manual_only":
-                self._emit("manual_only")
-            if self._count_crash(now):
+            if self._crashed():
                 return EXIT_GAVE_UP
-            self.sleep(self.min_delay)
+
+    def _crashed(self):
+        self._emit("engine_crashed")
+        now = self.clock()                                  # both windows see the same instant
+        if self.window.record(now) == "manual_only":
+            self._emit("manual_only")
+        if self._count_crash(now):
+            return True
+        self.sleep(self.min_delay)
+        return False
 
     def _count_crash(self, now):
         self.crash_times = [t for t in self.crash_times if now - t <= self.loop_window] + [now]
@@ -154,19 +187,22 @@ class ProcessSupervisor:
         return False
 
     def _end(self, proc):
+        """Attempt bounded cleanup; True is the only proof of exit."""
         try:
             proc.terminate()
         except Exception:
             pass
         self.sleep(0)
         try:
-            if proc.wait_timeout(self.term_timeout) is False:
-                self._emit("child_not_ended")             # not proven ended: reported, never claimed
+            if proc.wait_timeout(self.term_timeout) is True:
+                return True
         except Exception:
             try:
                 proc.kill()
             except Exception:
                 pass
+        self._emit("child_not_ended")
+        return False
 
 
 class RealChild:
