@@ -1,0 +1,64 @@
+name: Punto AP-7 synthetic Aqua probe (one run)
+on:
+  push:
+    branches:
+      - temporary/ap7-aqua-probe-once-20261222-4b8f
+permissions:
+  contents: read
+jobs:
+  aqua:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - name: Verify exact probe and run in own Aqua session
+        shell: bash
+        env:
+          TEMP_HEAD: ${{ github.sha }}
+          SOURCE_HEAD: 779d6d125042490c619b194572cc8a61c6b54cbf
+          PROBE_HASH: e21039532921969eab8ff366af4a6c38e210e1e5547ad13c22db5c1f4e83b607
+        run: |
+          set -euo pipefail
+          printf 'Workflow SHA=%s\nSource SHA=%s\nProbe SHA-256=%s\n' "$TEMP_HEAD" "$SOURCE_HEAD" "$PROBE_HASH"
+          if ! /bin/launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+            echo 'AP7_RESULT=INCONCLUSIVE_NO_AQUA; zero registration attempts'
+            exit 0
+          fi
+          trap 'echo "AP7_RESULT=INCONCLUSIVE_OR_INFRASTRUCTURE_ERROR" >&2' ERR
+          base="$(mktemp -d "$RUNNER_TEMP/ap7-once.XXXXXX")"
+          ci="$base/ci"
+          src="$base/source"
+          output="$base/evidence"
+          remote=https://github.com/shushpanchik-art/punto-macos.git
+          git init -q "$ci"
+          git -C "$ci" fetch --no-tags --depth=1 "$remote" "$TEMP_HEAD"
+          git -C "$ci" checkout -q --detach "$TEMP_HEAD"
+          echo "$PROBE_HASH  $ci/probe.py" | shasum -a 256 -c -
+          git init -q "$src"
+          git -C "$src" fetch --no-tags --depth=1 "$remote" "$SOURCE_HEAD"
+          git -C "$src" checkout -q --detach "$SOURCE_HEAD"
+          test "$(git -C "$src" rev-parse HEAD)" = "$SOURCE_HEAD"
+          python3 -I -B -c 'import sys; sys.exit(sys.version_info < (3,12))'
+          rc=0
+          python3 -I -B "$ci/probe.py" --native --repo "$src" --output "$output" || rc=$?
+          if [ -d "$output" ]; then
+            python3 -I -B - "$output" <<'PY'
+          import json, pathlib, re, sys
+          paths = pathlib.Path(sys.argv[1])
+          for f in sorted(paths.glob("*.json")):
+              data=json.loads(f.read_text())
+              if f.name=="environment.json":
+                  print(json.dumps({k:data[k] for k in ("rev","domain","measurements")}))
+                  continue
+              for r in data["observations"]:
+                  r.pop("identity",None)
+              text=data.pop("final_service","")
+              data["launchctl_fields"]=[s.strip() for s in text.splitlines() if re.match(r"\s*(state|pid|runs|last exit code)\s*=",s)]
+              print(json.dumps(data))
+          PY
+          fi
+          case "$rc" in
+            0) echo 'AP7_RESULT=PASS_BOUNDED_NATIVE';;
+            1) echo 'AP7_RESULT=NONZERO; use native classification receipts above'; exit 1;;
+            77) echo 'AP7_RESULT=INCONCLUSIVE_NO_AQUA; zero registration attempts';;
+            *) echo "AP7_RESULT=INCONCLUSIVE_NATIVE_RC_$rc"; exit "$rc";;
+          esac
