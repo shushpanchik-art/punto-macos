@@ -44,3 +44,33 @@ ordering and process IDs across a supervisor retry, a clean stop, and an
 uncertain child exit; also verify that an ordinary crash still restarts as
 intended. The current receipt covers fake children only. No launchd job or
 input hook was loaded by this probe.
+
+
+## Module adapter follow-up (2026-12-24)
+
+The separately tested macOS exit adapter is now present as the ordinary
+callable `macos_launchd_supervisor_exit(supervisor)`. It calls the supplied
+supervisor once, preserves its internal deliberate give-up status and
+diagnostic event, then returns a successful external status for that
+deliberate completion only. Other returned statuses and raised exceptions
+are unchanged. The portable run method and generated descriptor are
+unchanged.
+
+The 2026-12-22 native synthetic driver evidence used exact PR #3
+`779d6d125042490c619b194572cc8a61c6b54cbf` plus archived adapter patch
+`3f6e2fb4065cd10eb091f2c8c93d31ee1dc861d5f046233ac83e181aba6fb76c`.
+The adapter source here has the identical tested digest. Its synthetic
+persistent case recorded one supervisor, six reaped children, internal 70
+and external 0, with no second launch. This does not prove actual orphan
+overlap or installed-product wiring.
+
+The inert source-only test `layout-corrector/audit/test_macos_supervisor_exit.py`
+extracts just this callable and checks normal statuses, diagnostic ordering,
+and exception propagation with fake objects (9 checks, also with Python
+`-O`). It does not start any process, register a service, or import the
+product module.
+
+No existing native production supervisor caller is present in this draft.
+This is a callable module contract for a future legitimate caller, not a
+new executable, installation, GUI/input/Accessibility implementation or
+native product acceptance.
