@@ -205,6 +205,23 @@ class ProcessSupervisor:
         return False
 
 
+def macos_launchd_supervisor_exit(supervisor: ProcessSupervisor) -> int:
+    """Process status for the macOS LaunchAgent's --supervisor adapter only.
+
+    KeepAlive/SuccessfulExit=False must restart an unexpected crash, not
+    another engine after a deliberate give-up (which can mean a child is
+    still unconfirmed). Retain the portable run() result and report 70 as
+    an internal event before presenting a controlled exit to launchd.
+    """
+    if sys.platform != "darwin":
+        raise RuntimeError("macOS launchd supervisor adapter requires macOS")
+    code = supervisor.run()
+    if code == EXIT_GAVE_UP:
+        supervisor._emit("launchd_gave_up_70")
+        return 0
+    return code
+
+
 class RealChild:
     """A real child process; stdin, stdout and stderr are the null device."""
 
