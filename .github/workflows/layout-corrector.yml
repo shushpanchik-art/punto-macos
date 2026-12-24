@@ -82,6 +82,11 @@ jobs:
           python -O test_uninstall.py
           python -O test_supervisor.py
           python -O test_autostart.py
+      - name: supervisor reap acceptance (python and python -O)
+        working-directory: layout-corrector/audit
+        run: |
+          python reproduce_supervisor_reap.py
+          python -O reproduce_supervisor_reap.py
       - name: Spike result validator (synthetic files only; it proves the decision rules, not a platform fact)
         working-directory: layout-corrector/spikes
         run: |
